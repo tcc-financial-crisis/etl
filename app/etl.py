@@ -15,10 +15,10 @@ datasets = {
     'yield_curve_slope':'https://fred.stlouisfed.org/graph/fredgraph.csv?bgcolor=%23ebf3fb&chart_type=line&drp=0&fo=open%20sans&graph_bgcolor=%23ffffff&height=450&mode=fred&recession_bars=on&txtcolor=%23444444&ts=12&tts=12&width=1320&nt=0&thu=0&trc=0&show_legend=yes&show_axis_titles=yes&show_tooltip=yes&id=T10Y2Y&scale=left&cosd=1976-06-01&coed=2026-05-20&line_color=%230073e6&link_values=false&line_style=solid&mark_type=none&mw=3&lw=3&ost=-99999&oet=99999&mma=0&fml=a&fq=Daily&fam=avg&fgst=lin&fgsnd=2020-02-01&line_index=1&transformation=lin&vintage_date=2026-05-20&revision_date=2026-05-20&nd=1976-06-01',
 }
 
-os.makedirs('./app/data', exist_ok=True)
-os.makedirs('./app/data/raw', exist_ok=True)
-os.makedirs('./app/data/trusted', exist_ok=True)
-os.makedirs('./app/data/processed', exist_ok=True)
+os.makedirs('/tmp//data', exist_ok=True)
+os.makedirs('/tmp//data/raw', exist_ok=True)
+os.makedirs('/tmp//data/trusted', exist_ok=True)
+os.makedirs('/tmp//data/processed', exist_ok=True)
 daily_series = [
     'credit_spread',
     'volatility_index',
@@ -38,11 +38,10 @@ def etl():
         res = req.get(url)
         df = pd.read_csv(StringIO(res.text), sep=',')
 
-        with open(f'./app/data/raw/{filename}', 'wb') as f:
+        with open(f'/tmp//data/raw/{filename}', 'wb') as f:
             f.write(df.to_parquet(index=False))
 
-        # bucket_name = os.getenv('RAW_BUCKET')
-        # s3.upload_file(f'./app/data/raw/{filename}', bucket_name, f'raw/{(datetime.datetime.now()-datetime.timedelta(hours=3)).strftime('%Y-%m-%d')}/{filename}')
+        s3.upload_file(f'/tmp//data/raw/{filename}', 'raw-789763302807-us-east-1-an', f'raw/{(datetime.datetime.now()-datetime.timedelta(hours=3)).strftime('%Y-%m-%d')}/{filename}')
             
 
         df.columns = ['date', dataset]
@@ -89,11 +88,11 @@ def etl():
 
         df = df.dropna().reset_index(drop=True)
 
-        df.to_parquet(f'./app/data/trusted/{filename}', index=False)
-        # s3.upload_file(f'./app/data/trusted/{filename}', os.getenv('TRUSTED_BUCKET'), f'trusted/{(datetime.datetime.now()-datetime.timedelta(hours=3)).strftime('%Y-%m-%d')}/{filename}')
+        df.to_parquet(f'/tmp//data/trusted/{filename}', index=False)
+        s3.upload_file(f'/tmp//data/trusted/{filename}', 'merged-789763302807-us-east-1-an', f'trusted/{(datetime.datetime.now()-datetime.timedelta(hours=3)).strftime('%Y-%m-%d')}/{filename}')
         
 def merge():
-    path_trusted = './app/data/trusted/'
+    path_trusted = '/tmp//data/trusted/'
     df = pd.DataFrame()
     for filename in [
         'credit_spread',
@@ -107,6 +106,6 @@ def merge():
         df_aux = df_aux.set_index('date')
         df = pd.concat([df, df_aux], axis=1)
     df.dropna(inplace=True)
-    df.to_parquet('./app/data/processed/dataset.parquet', index=False)
-    # s3.upload_file(f'./app/data/processed/{filename}', os.getenv('TRUSTED_BUCKET'), f'trusted/{(datetime.datetime.now()-datetime.timedelta(hours=3)).strftime('%Y-%m-%d')}/{filename}')
+    df.to_parquet('/tmp//data/processed/dataset.parquet', index=False)
+    s3.upload_file('/tmp//data/processed/dataset.parquet', 'merged-789763302807-us-east-1-an', f'processed/{(datetime.datetime.now()-datetime.timedelta(hours=3)).strftime('%Y-%m-%d')}/dataset.parquet')
     # df.to_parquet('dataset.csv')
