@@ -1,0 +1,6 @@
+# Dependências da Lambda ETL (camada). Instalado por infra/build.sh.
+# boto3/pyarrow fora de propósito: o runtime da Lambda fornece o boto3 e o
+# pyarrow estoura o limite de 250 MB do layer.
+pandas
+numpy
+requests

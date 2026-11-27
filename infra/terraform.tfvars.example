@@ -1,0 +1,9 @@
+# Copie para terraform.tfvars se quiser mudar algum default.
+# aws_region          = "us-east-1"
+# project             = "crisis-tcc"
+# lambda_memory       = 512
+# lambda_timeout      = 300
+# schedule_expression = "cron(0 6 1 * ? *)"
+
+# Credenciais (Learner Lab):
+#   export AWS_PROFILE=faculdade
