@@ -20,7 +20,7 @@ Estas três séries (`credit_spread`, `volatility_index`, `yield_curve_slope`) p
 
 | Etapa | Tratamento |
 |---|---|
-| Ingestão | CSV via API FRED, salvo como parquet na camada raw |
+| Ingestão | CSV via API FRED, salvo como CSV na camada raw |
 | Tipagem | Coluna `date` → datetime; valores → numérico (`errors='coerce'`) |
 | Ordenação | Ordenado por data crescente |
 | Preenchimento | Forward fill (`ffill`) para dias sem cotação (feriados, fins de semana) |
@@ -35,7 +35,7 @@ Estas três séries (`credit_spread`, `volatility_index`, `yield_curve_slope`) p
 
 | Etapa | Tratamento |
 |---|---|
-| Ingestão | CSV via API FRED, salvo como parquet na camada raw |
+| Ingestão | CSV via API FRED, salvo como CSV na camada raw |
 | Tipagem | `date` → datetime; valores → numérico |
 | Ordenação | Ordenado por data |
 | Preenchimento | Forward fill |
@@ -50,7 +50,7 @@ Estas três séries (`credit_spread`, `volatility_index`, `yield_curve_slope`) p
 
 | Etapa | Tratamento |
 |---|---|
-| Ingestão | CSV via API FRED, salvo como parquet na camada raw |
+| Ingestão | CSV via API FRED, salvo como CSV na camada raw |
 | Tipagem | `date` → datetime; valores → numérico |
 | Ordenação | Ordenado por data |
 | Preenchimento | Forward fill |
@@ -71,7 +71,7 @@ Estas três séries (`industrial_production`, `price_index`, `real_interest`) j�
 
 | Etapa | Tratamento |
 |---|---|
-| Ingestão | CSV via API FRED, salvo como parquet na camada raw |
+| Ingestão | CSV via API FRED, salvo como CSV na camada raw |
 | Tipagem | `date` → datetime; valores → numérico |
 | Ordenação | Ordenado por data |
 | Preenchimento | Forward fill |
@@ -86,7 +86,7 @@ Estas três séries (`industrial_production`, `price_index`, `real_interest`) j�
 
 | Etapa | Tratamento |
 |---|---|
-| Ingestão | CSV via API FRED, salvo como parquet na camada raw |
+| Ingestão | CSV via API FRED, salvo como CSV na camada raw |
 | Tipagem | `date` → datetime; valores → numérico |
 | Ordenação | Ordenado por data |
 | Preenchimento | Forward fill |
@@ -101,7 +101,7 @@ Estas três séries (`industrial_production`, `price_index`, `real_interest`) j�
 
 | Etapa | Tratamento |
 |---|---|
-| Ingestão | CSV via API FRED, salvo como parquet na camada raw |
+| Ingestão | CSV via API FRED, salvo como CSV na camada raw |
 | Tipagem | `date` → datetime; valores → numérico |
 | Ordenação | Ordenado por data |
 | Preenchimento | Forward fill |
@@ -113,32 +113,97 @@ Estas três séries (`industrial_production`, `price_index`, `real_interest`) j�
 
 ## Variável-Alvo
 
-### 7. `target_12m`
-**Fonte:** Eventos de crise definidos manualmente em `crisis_events.csv`
-
-Os eventos históricos de crise foram classificados em 4 classes:
+**Fonte:** `data/crisis_events.csv` (versionado). Cada episódio tem uma linha de início (classe > 0) e uma de fechamento (classe 0). A última linha declara a cobertura **completa** até a data final do dataset — é isso que permite não preencher lacunas com `fillna(0)`.
 
 | Classe | Descrição |
 |---|---|
 | 0 | Normal |
-| 1 | Recessão moderada (ex: US Recession/S&L 1990, COVID 2020) |
-| 2 | Crise financeira severa (ex: Crise Asiática 1997, Dotcom 2000, GFC 2007, Dívida Soberana Europeia 2010) |
-| 3 | Choque inflacionário / ciclo de aperto monetário (ex: 2022) |
+| 1 | Recessão moderada (US Recession/S&L 1990, COVID 2020) |
+| 2 | Crise financeira severa (Crise Asiática 1997, Dotcom 2000, GFC 2007, Dívida Soberana Europeia 2010) |
+| 3 | Choque inflacionário / ciclo de aperto monetário (2022) |
 
-| Etapa | Tratamento |
-|---|---|
-| Expansão temporal | Índice mensal gerado de `1990-01-01` a `2024-12-01` via `date_range(freq='MS')` |
-| Propagação de crise | `crisis_class` propagada por `ffill` dentro dos intervalos de cada episódio; períodos sem evento preenchidos com 0 |
-| Geração do target | Para cada mês `t`, o `target_12m` olha os 12 meses seguintes e retorna a **primeira classe de crise** encontrada na janela; se não há crise, retorna 0 |
-| Resultado | Variável multiclasse (0–3) com antecipação de horizonte de 12 meses |
+### Regra `v2-onset` (`app/targets.py`)
+
+```
+in_crisis(t) = crisis_class(t) > 0
+onset(t)     = in_crisis(t) e não in_crisis(t-1)
+target_h(t)  = 1 se existe onset em (t, t+h]
+usable(t)    = não in_crisis(t) e t + h meses <= última data coberta
+```
+
+- `target_12m = 1` significa **"a crise começa nos próximos 12 meses"**, não "estou em crise".
+- Meses dentro de um episódio saem do conjunto de modelagem; não são rotulados 0 ("estar em crise" não é evidência de "não vai haver crise").
+- As últimas `h` linhas saem: não existe rótulo observável nelas, e forçar 0 fabricaria dado.
+- `h_max = 12` define `usable`. `dataset_v2.csv` contém as 14 features + `target_3m/target_6m/target_12m` **apenas nas linhas `usable`**. `dataset_full.csv` mantém todos os meses com features, `crisis_class`, `in_crisis`, `onset` e os três targets.
+
+| Início | Fim | Meses | Classe |
+|---|---|---|---|
+| 1990-07 | 1991-03 | 9 | 1 |
+| 1997-07 | 1998-12 | 18 | 2 |
+| 2000-03 | 2002-10 | 32 | 2 |
+| 2007-08 | 2009-06 | 23 | 2 |
+| 2010-04 | 2012-08 | 29 | 2 |
+| 2020-02 | 2020-04 | 3 | 1 |
+| 2022-03 | 2023-05 | 15 | 3 |
+
+Total: 129 meses em crise no período do dataset (1990-02 a 2026-09).
 
 ---
 
 ## Merge Final
 
-O merge horizontal é realizado pela função `merge()` em `app/etl.py`:
+O merge horizontal acontece no `run()` de `app/etl.py`:
 
-1. Cada parquet da camada trusted é lido e indexado por `date`
+1. Cada CSV da camada trusted é lido e indexado por `date`
 2. Concatenação horizontal (`pd.concat(..., axis=1)`) — equivalente a um **inner join implícito por data**
-3. `dropna()` final garante que apenas os meses com **todas as variáveis disponíveis** entram no dataset processado
-4. O recorte efetivo começa em **janeiro de 1990** (limite do VIX, série mais recente), e as linhas com NaN introduzidos pelos shifts e diffs são eliminadas automaticamente
+3. `dropna()` final garante que apenas os meses com **todas as variáveis disponíveis** entram no dataset
+4. O recorte efetivo começa em **fevereiro de 1990** (o VIX começa em janeiro/1990 e o `pct_change` descarta o primeiro mês) e termina no último mês em que as séries mensais, após o `shift(1)`, já estão disponíveis
+
+---
+
+## Execução
+
+```bash
+cd ~/tcc/etl
+source env/bin/activate
+pip install -r requirements.txt
+
+# Uma vez: histórico completo, particionado por mês, até o corte - 1
+python -m app.etl --backfill --no-upload
+
+# Rotina (a mesma que a Lambda roda): grava só o mês do corte
+python -m app.etl --no-upload
+
+# Valida a regra do alvo e o hash do dataset consolidado
+python -m app.targets --check
+
+# Testes
+pytest -q
+```
+
+**O corte não é o mês corrente.** É o menor último mês de referência entre as
+seis séries, lido de `citation_date` (publicação) e `coed` (fim do período) na
+página de cada série no FRED — o CSV não traz data de publicação. Se uma série
+estiver atrasada, o corte recua para ela e não sobram meses nulos no fim.
+Rotina com o corte já gravado é no-op.
+
+Camadas locais em `build/data/` (mesmo layout no S3):
+
+```
+raw/<AAAA-MM>/<serie>.csv            # como veio do FRED
+trusted/<AAAA-MM>/<serie>.csv        # tratada (reamostragem, diff, shift)
+processed/<AAAA-MM>/dataset_full.csv # o mês, features + colunas do alvo
+processed/<AAAA-MM>/dataset_v2.csv   # o mês, só linhas usable (pode vir vazio)
+processed/<AAAA-MM>/manifest.json    # corte, release por série, contagens, sha256
+processed/dataset_v2.csv             # consolidado (entrada do treino)
+processed/dataset_full.csv           # consolidado (serving)
+processed/latest.json                # versão, período, contagens, episódios e sha256
+```
+
+As 12 partições mais novas têm alvo não observável (`usable` vazio; o alvo exige
+12 meses de futuro). É esperado: o mês do corte nunca é treinável.
+
+Com `--upload`, os mesmos arquivos vão para `s3://$DATA_BUCKET/<mesma chave>`. A
+Lambda (`lambda_function.py`) chama a mesma `run(upload=True)`; o `OUT_DIR` dela
+é `/tmp/etl` (o pacote é somente leitura). O backfill é local — são milhares de
+objetos e não cabe no tempo de uma Lambda.
