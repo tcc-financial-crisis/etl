@@ -82,6 +82,24 @@ class Sink:
         if self.s3:
             self.s3.put_object(Bucket=self.bucket, Key=key, Body=text.encode("utf-8"))
 
+    def meses_no_destino(self):
+        """Meses que já têm pasta em processed/ (o manifest é o último arquivo do mês)."""
+        if not self.s3:
+            return {p.parent.name for p in (self.out / "processed").glob("*/manifest.json")}
+        meses = set()
+        paginador = self.s3.get_paginator("list_objects_v2")
+        for pagina in paginador.paginate(Bucket=self.bucket, Prefix="processed/", Delimiter="/"):
+            for prefixo in pagina.get("CommonPrefixes", []):
+                partes = prefixo["Prefix"].split("/")
+                if len(partes) == 3 and len(partes[1]) == 7 and partes[1][4] == "-":
+                    meses.add(partes[1])
+        return meses
+
+    def sha_do_manifest(self, mes):
+        """sha256 gravado no manifest do mês, ou None se ele não existe."""
+        texto = self.read(f"processed/{mes}/manifest.json")
+        return json.loads(texto)["sha256"] if texto else None
+
     def exists(self, key):
         if (self.out / key).exists():
             return True
@@ -304,8 +322,12 @@ def run(upload=False, out=DEFAULT_OUT):
     }
 
 
-def backfill(upload=False, out=DEFAULT_OUT):
-    """Historico completo ate o corte - 1, particionado por mes."""
+def backfill(upload=False, out=DEFAULT_OUT, refazer=False):
+    """Historico completo ate o corte - 1, particionado por mes.
+
+    Mes que já está no destino com o mesmo sha256 é pulado (retoma de onde parou
+    sem perder revisões do FRED em mês antigo); `refazer=True` regrava tudo.
+    """
     sink = _sink(upload, out)
     corte, info = release_cutoff([SERIES[name] for name in SERIES])
     month = month_key(corte)
@@ -319,22 +341,46 @@ def backfill(upload=False, out=DEFAULT_OUT):
     full_by_month = month_slices(full)
     usable_by_month = month_slices(usable)
     meses = [m for m in sorted(full_by_month) if m < month]
+    existentes = set() if refazer else sink.meses_no_destino()
+    print(
+        f"Backfill ate {month}: {len(meses)} meses, {len(existentes)} ja no destino "
+        f"({'regravando tudo' if refazer else 'os inalterados sao pulados'})",
+        flush=True,
+    )
 
-    for mes in meses:
-        write_month(
-            sink,
-            mes,
-            {name: slices.get(mes) for name, slices in raw_by_month.items()},
-            {
-                name: slices.get(mes, trusted[name].iloc[0:0])
-                for name, slices in trusted_by_month.items()
-            },
-            full_by_month[mes],
-            usable_by_month.get(mes, usable.iloc[0:0]),
-            {"corte": month, "series": None,
-             "fonte": "backfill: data de publicacao historica nao esta na pagina do FRED"},
+    for i, mes in enumerate(meses, 1):
+        full_mes = full_by_month[mes]
+        usable_mes = usable_by_month.get(mes, usable.iloc[0:0])
+        sha_mes = hashlib.sha256(full_mes.to_csv(index=False).encode()).hexdigest()
+        if mes in existentes and sink.sha_do_manifest(mes) == sha_mes:
+            print(f"  [{i:>3}/{len(meses)}] {mes}  inalterado", flush=True)
+            continue
+        try:
+            write_month(
+                sink,
+                mes,
+                {name: slices.get(mes) for name, slices in raw_by_month.items()},
+                {
+                    name: slices.get(mes, trusted[name].iloc[0:0])
+                    for name, slices in trusted_by_month.items()
+                },
+                full_mes,
+                usable_mes,
+                {"corte": month, "series": None,
+                 "fonte": "backfill: data de publicacao historica nao esta na pagina do FRED"},
+            )
+        except Exception as erro:
+            raise SystemExit(
+                f"\nFalhou em {mes} ({i}/{len(meses)}): {erro}\n"
+                f"O backfill retoma sozinho: rode o mesmo comando de novo e os meses "
+                f"ja gravados sao pulados."
+            )
+        print(
+            f"  [{i:>3}/{len(meses)}] {mes}  full={len(full_mes)} usable={len(usable_mes)}",
+            flush=True,
         )
 
+    # o consolidado vai sempre por ultimo e sempre inteiro
     sink.write("processed/dataset_full.csv", full.to_csv(index=False))
     sink.write("processed/dataset_v2.csv", usable.to_csv(index=False))
     sink.write("processed/latest.json", json.dumps(meta, indent=2, ensure_ascii=False))
@@ -358,8 +404,21 @@ if __name__ == "__main__":
     grupo.add_argument("--upload", action="store_true")
     grupo.add_argument("--no-upload", action="store_true")
     parser.add_argument("--backfill", action="store_true", help="historico ate o corte - 1")
+    parser.add_argument(
+        "--refazer",
+        action="store_true",
+        help="regrava tudo (por padrao, mes ja gravado com o mesmo sha256 e pulado)",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="aceito por compatibilidade; retomar de onde parou ja e o padrao",
+    )
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     args = parser.parse_args()
 
-    acao = backfill if args.backfill else run
-    print(json.dumps(acao(upload=args.upload, out=args.out), indent=2, ensure_ascii=False))
+    if args.backfill:
+        resumo = backfill(upload=args.upload, out=args.out, refazer=args.refazer)
+    else:
+        resumo = run(upload=args.upload, out=args.out)
+    print(json.dumps(resumo, indent=2, ensure_ascii=False))
