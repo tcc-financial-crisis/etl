@@ -45,10 +45,15 @@ resource "terraform_data" "s3" {
 # Layer — pandas + numpy + requests (build.sh instala em build/python)
 # ============================================================
 
+# A Lambda espera a pasta `python/` na raiz do layer. Empacotar o conteúdo de
+# build/python direto extrai os pacotes em /opt/pandas — fora do sys.path — e o
+# import falha em runtime. source_dir=build preserva a pasta python/ (build.sh
+# já gera o zip assim); os zips de build são excluídos para não entrarem no layer.
 data "archive_file" "layer" {
   type        = "zip"
-  source_dir  = "${path.module}/build/python"
-  output_path = "${path.module}/build/layer.zip"
+  source_dir  = "${path.module}/build"
+  output_path = "${path.module}/layer.zip"
+  excludes    = ["*.zip"]
 }
 
 resource "aws_lambda_layer_version" "pandas" {
@@ -103,7 +108,6 @@ resource "aws_lambda_function" "etl" {
   environment {
     variables = {
       DATA_BUCKET = local.bucket
-      PYTHONPATH  = "/var/task"
       OUT_DIR     = "/tmp/etl"
       TRAIN_FUNCTION = "${var.project}-treino"
     }
