@@ -1,6 +1,6 @@
 import pandas as pd
 
-from app.etl import month_key, month_slices, observations_to_csv, raw_slices
+from app.etl import Sink, month_key, month_slices, observations_to_csv, raw_slices
 
 
 def test_month_key():
@@ -51,3 +51,32 @@ def test_observations_to_csv_mantem_o_layout_do_raw():
         "2026-10-01,337.476",
         "2026-11-01,",
     ]
+
+
+class _S3Falso:
+    def __init__(self, store):
+        self.store = store
+
+    def get_object(self, Bucket, Key):
+        if Key not in self.store:
+            from botocore.exceptions import ClientError
+
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        return {"Body": __import__("io").BytesIO(self.store[Key].encode())}
+
+
+def test_com_bucket_a_verdade_e_o_s3(tmp_path, monkeypatch):
+    import boto3
+
+    chave = "processed/2026-10/dataset_full.csv"
+    (tmp_path / "processed/2026-10").mkdir(parents=True)
+    (tmp_path / chave).write_text("espelho velho", encoding="utf-8")
+
+    falso = _S3Falso({})
+    monkeypatch.setattr(boto3, "client", lambda *a, **k: falso)
+    sink = Sink(tmp_path, "bucket")
+
+    assert sink.exists(chave) is False          # local existe, S3 não
+    falso.store[chave] = "novo"
+    assert sink.exists(chave) is True
+    assert sink.read(chave) == "novo"           # não lê o espelho velho

@@ -103,16 +103,7 @@ class Sink:
         texto = self.read(f"processed/{mes}/manifest.json")
         return json.loads(texto)["sha256"] if texto else None
 
-    def exists(self, key):
-        if (self.out / key).exists():
-            return True
-        return self.read(key) is not None
-
-    def read(self, key):
-        if (self.out / key).exists():
-            return (self.out / key).read_text(encoding="utf-8")
-        if not self.s3:
-            return None
+    def _ler_s3(self, key):
         from botocore.exceptions import ClientError
 
         try:
@@ -122,6 +113,21 @@ class Sink:
                 return None
             raise
         return obj["Body"].read().decode("utf-8")
+
+    def exists(self, key):
+        # Com bucket, o S3 e a verdade: o espelho local vive em /tmp e sobrevive
+        # entre invocacoes da mesma Lambda, entao um objeto apagado do bucket
+        # continuaria "existindo" e a rotina pularia o mes.
+        if self.s3:
+            return self._ler_s3(key) is not None
+        return (self.out / key).exists()
+
+    def read(self, key):
+        if self.s3:
+            return self._ler_s3(key)
+        if (self.out / key).exists():
+            return (self.out / key).read_text(encoding="utf-8")
+        return None
 
 
 def observations_to_csv(series_id, payload):
