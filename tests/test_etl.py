@@ -1,6 +1,6 @@
 import pandas as pd
 
-from app.etl import month_key, month_slices, raw_slices
+from app.etl import month_key, month_slices, observations_to_csv, raw_slices
 
 
 def test_month_key():
@@ -34,4 +34,20 @@ def test_raw_slices_agrupa_por_mes_de_observacao():
         "observation_date,VIXCLS",
         "2026-11-02,19.3",
         "2026-11-03,20.0",
+    ]
+
+
+def test_observations_to_csv_mantem_o_layout_do_raw():
+    payload = {
+        "observations": [
+            {"date": "2026-09-01", "value": "336.298"},
+            {"date": "2026-10-01", "value": "337.476"},
+            {"date": "2026-11-01", "value": "."},
+        ]
+    }
+    assert observations_to_csv("CPIAUCSL", payload).splitlines() == [
+        "observation_date,CPIAUCSL",
+        "2026-09-01,336.298",
+        "2026-10-01,337.476",
+        "2026-11-01,",
     ]

@@ -30,6 +30,7 @@ from pathlib import Path
 import pandas as pd
 import requests as req
 
+from app.releases import api_key
 from app.releases import cutoff as release_cutoff
 from app.targets import EVENTS_PATH, FEATURES, build_dataset
 
@@ -41,7 +42,9 @@ SERIES = {
     "volatility_index": "VIXCLS",
     "yield_curve_slope": "T10Y2Y",
 }
-URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+# API JSON: o host fred.stlouisfed.org (HTML e fredgraph.csv) não responde de
+# dentro da AWS. A API devolve as mesmas observações, com a mesma defasagem.
+OBSERVATIONS = "https://api.stlouisfed.org/fred/series/observations"
 
 daily_series = [
     "credit_spread",
@@ -121,15 +124,28 @@ class Sink:
         return obj["Body"].read().decode("utf-8")
 
 
+def observations_to_csv(series_id, payload):
+    """Observações da API no mesmo formato do antigo fredgraph.csv.
+
+    Mantém o layout da camada raw (`observation_date,<serie>`) e o "." de valor
+    ausente como campo vazio, que o `transform` já converte em NaN.
+    """
+    linhas = [f"observation_date,{series_id}"]
+    for obs in payload.get("observations", []):
+        valor = obs.get("value", ".")
+        linhas.append(f"{obs['date']},{'' if valor in ('.', '') else valor}")
+    return "\n".join(linhas) + "\n"
+
+
 def fetch(dataset, start=None, end=None):
-    params = {"id": SERIES[dataset]}
+    params = {"series_id": SERIES[dataset], "api_key": api_key(), "file_type": "json"}
     if start:
-        params["cosd"] = start
+        params["observation_start"] = start
     if end:
-        params["coed"] = end
-    res = req.get(URL, params=params, timeout=60)
+        params["observation_end"] = end
+    res = req.get(OBSERVATIONS, params=params, timeout=60)
     res.raise_for_status()
-    return res.text
+    return observations_to_csv(SERIES[dataset], res.json())
 
 
 def transform(dataset, raw_csv):

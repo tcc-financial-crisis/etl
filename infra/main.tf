@@ -107,8 +107,9 @@ resource "aws_lambda_function" "etl" {
 
   environment {
     variables = {
-      DATA_BUCKET = local.bucket
-      OUT_DIR     = "/tmp/etl"
+      DATA_BUCKET    = local.bucket
+      OUT_DIR        = "/tmp/etl"
+      FRED_API_KEY   = var.fred_api_key
       TRAIN_FUNCTION = "${var.project}-treino"
     }
   }

@@ -1,48 +1,87 @@
-"""Data de publicacao e ultimo mes de referencia de cada serie no FRED.
+"""Data de publicação e último mês de referência de cada série no FRED.
 
-O CSV (`fredgraph.csv`) traz so `observation_date,value`; a data de publicacao
-nao esta nele. A pagina da serie traz os dois campos que faltam, em metadata:
+Usa a API JSON (`api.stlouisfed.org`), não o HTML: o host
+`fred.stlouisfed.org` não responde de dentro da AWS (testado em 10/12/2026 —
+timeout em 20 s, enquanto `example.com` responde em 0,4 s).
 
-    <meta name="citation_date" content="2026-11-10">    # publicacao
-    <input type="hidden" id="coed" value="2026-10-01">  # fim do periodo observado
+`/fred/series` devolve, numa chamada só, os dois campos que o corte precisa:
+  last_updated     -> data de publicação
+  observation_end  -> fim do período observado (último mês publicado)
 
-O corte da pipeline e o menor mes de referencia entre as series: se uma delas
+O corte da pipeline é o menor mês de referência entre as séries: se uma delas
 estiver atrasada, incluir os meses seguintes produziria linhas nulas no fim.
-Se o HTML mudar de layout, o parse falha alto em vez de adivinhar o mes.
 """
 
 from __future__ import annotations
 
-import re
+import os
+import time
 from datetime import date
+from pathlib import Path
 
 import requests
 
-PAGE = "https://fred.stlouisfed.org/series/{}"
-RELEASE_RE = re.compile(r'citation_date"\s+content="(\d{4}-\d{2}-\d{2})"')
-OBSERVATION_RE = re.compile(r'id="coed"\s+value="(\d{4}-\d{2}-\d{2})"')
+API = "https://api.stlouisfed.org/fred/series"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; tcc-crisis-etl)"}
+ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 
 
-def parse_page(html: str, series: str) -> dict:
-    release = RELEASE_RE.search(html)
-    observed = OBSERVATION_RE.search(html)
-    if not release or not observed:
-        raise ValueError(
-            f"{series}: citation_date/coed ausentes na pagina do FRED "
-            "(layout mudou?). O corte nao pode ser inferido."
+def ler_env(caminho: Path = ENV_FILE) -> dict:
+    """Leitura minima de KEY=VALUE; evita python-dotenv no layer da Lambda."""
+    valores = {}
+    if not caminho.exists():
+        return valores
+    for linha in caminho.read_text(encoding="utf-8").splitlines():
+        linha = linha.strip()
+        if not linha or linha.startswith("#") or "=" not in linha:
+            continue
+        chave, _, valor = linha.partition("=")
+        valores[chave.strip()] = valor.strip().strip("'\"")
+    return valores
+
+
+def api_key() -> str:
+    chave = os.getenv("FRED_API_KEY") or ler_env().get("FRED_API_KEY")
+    if not chave:
+        raise RuntimeError(
+            "FRED_API_KEY nao definida: use a variavel de ambiente ou etl/.env"
         )
+    return chave
+
+
+def parse_series(payload: dict, series: str) -> dict:
+    """Extrai release e último mês de referência do JSON de /fred/series."""
+    try:
+        item = payload["seriess"][0]
+        publicado = item["last_updated"][:10]
+        observado = item["observation_end"][:10]
+    except (KeyError, IndexError, TypeError) as erro:
+        raise ValueError(
+            f"{series}: resposta inesperada da API do FRED ({erro}). "
+            "O corte nao pode ser inferido."
+        ) from erro
     return {
         "series": series,
-        "released": date.fromisoformat(release.group(1)),
-        "last_observation": date.fromisoformat(observed.group(1)),
+        "released": date.fromisoformat(publicado),
+        "last_observation": date.fromisoformat(observado),
     }
 
 
-def fetch_series(series: str, timeout: int = 30) -> dict:
-    res = requests.get(PAGE.format(series), headers=HEADERS, timeout=timeout)
-    res.raise_for_status()
-    return parse_page(res.text, series)
+def fetch_series(series: str, timeout: int = 30, tentativas: int = 2) -> dict:
+    for i in range(tentativas):
+        try:
+            res = requests.get(
+                API,
+                params={"series_id": series, "api_key": api_key(), "file_type": "json"},
+                headers=HEADERS,
+                timeout=timeout,
+            )
+            res.raise_for_status()
+            return parse_series(res.json(), series)
+        except requests.RequestException:
+            if i == tentativas - 1:
+                raise
+            time.sleep(1)
 
 
 def smallest_month(infos: list) -> date:

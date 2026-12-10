@@ -27,3 +27,9 @@ variable "schedule_expression" {
   type        = string
   default     = "cron(0 6 1 * ? *)"
 }
+
+variable "fred_api_key" {
+  description = "Chave da API do FRED (gratuita). Obrigatoria: a Lambda nao alcanca fred.stlouisfed.org."
+  type        = string
+  sensitive   = true
+}
